@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Arena Video Workflow",
+  "version": "1.8.2",
+  "description": "A browser-driven side panel for Arena.ai prompts and sequential ChatGPT + Higgsfield generation checks.",
+  "permissions": ["sidePanel", "tabs", "storage", "scripting"],
+  "host_permissions": [
+    "https://arena.ai/*",
+    "https://www.arena.ai/*",
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Open Arena Video Workflow" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "content_scripts": [
+    {
+      "matches": ["https://arena.ai/*", "https://www.arena.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

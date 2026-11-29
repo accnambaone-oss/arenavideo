@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arena Micro-Movie Workflow</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header>
+    <div class="eyebrow">BROWSER-DRIVEN WORKFLOW</div>
+    <h1>Arena → Higgsfield Micro-Movie</h1>
+    <p class="sub">Choose cinematic or UGC style. Arena builds the story world and clip prompts; Higgsfield creates reusable identity references and videos through ChatGPT MCP.</p>
+  </header>
+
+  <section class="connect-row">
+    <button class="secondary" id="openArena">Open Arena.ai</button>
+    <button class="secondary" id="openChatGPT">Open ChatGPT</button>
+  </section>
+
+  <section class="card">
+    <label for="topic">Story / series brief</label>
+    <textarea id="topic" rows="4" placeholder="Describe your micro-movie series…"></textarea>
+    <div class="grid">
+      <div><label for="mode">Story format</label><select id="mode"><option value="standalone">Standalone episode</option><option value="series" selected>Continuous episodic series</option></select></div>
+      <div><label for="episodes">Number of episodes</label><input id="episodes" type="number" min="1" max="20" value="3"></div>
+    </div>
+    <div class="grid">
+      <div><label id="durationLabel" for="duration">Minimum runtime per episode (seconds)</label><input id="duration" type="number" min="120" max="1800" step="30" value="120"></div>
+      <div><label for="clipLength">Max clip length</label><input id="clipLength" type="text" value="30 seconds" disabled></div>
+    </div>
+    <p id="runtimeHelp" class="fine">Continuous episodes are at least 120 seconds, generated as clips of up to 30 seconds.</p>
+    <div class="grid">
+      <div><label for="videoStyle">Video style</label><select id="videoStyle"><option value="cinematic" selected>Cinematic micro-movie</option><option value="ugc">UGC creator videos</option></select></div>
+      <div></div>
+    </div>
+    <div id="ugcOptions" class="ugc-options" hidden>
+      <label for="spokenLanguage">UGC spoken language</label>
+      <select id="spokenLanguage"><option value="english" selected>English</option><option value="filipino">Filipino / Tagalog</option><option value="taglish">English + Filipino (Taglish)</option><option value="spanish">Spanish</option><option value="custom">Other / custom</option></select>
+      <div id="customLanguageArea" hidden><label for="customLanguage">Language</label><input id="customLanguage" type="text" placeholder="e.g. Japanese"></div>
+      <label for="voiceAccent" style="margin-top:9px">Accent / delivery (optional)</label>
+      <input id="voiceAccent" type="text" placeholder="e.g. Filipino English, warm conversational delivery">
+      <p class="fine">Arena scripts and Higgsfield prompts will specify this language. Spoken-audio accuracy depends on Higgsfield; no automatic code-switching or subtitles unless requested.</p>
+      <label for="personSource">Recurring UGC person</label>
+      <select id="personSource"><option value="generate" selected>Create a consistent creator with Higgsfield</option><option value="upload">Use my attached reference image</option><option value="existing">Reuse an existing Higgsfield workspace creator</option></select>
+      <div id="personImageArea" hidden>
+        <label for="personImage">Upload the person’s reference photo</label>
+        <input id="personImage" type="file" accept="image/png,image/jpeg,image/webp">
+        <p class="fine">Use a clear, authorized photo. It is uploaded once to create a reusable Higgsfield creator reference. Higgsfield then derives a new outfit reference from that saved creator ID for each video; the source photo is not re-uploaded.</p>
+        <img id="personPreview" alt="UGC person reference preview" hidden>
+      </div>
+      <div id="existingCreatorArea" hidden>
+        <label for="existingCreatorAsset">Approved UGC creator name</label>
+        <input id="existingCreatorAsset" type="text" placeholder="e.g. UGC CREATOR NAME">
+        <label class="remember-line"><input id="rememberCreator" type="checkbox" checked> Remember this reference on this device</label>
+        <p class="fine">ChatGPT will ask Higgsfield MCP to locate and reuse this creator, then create new outfit references without re-uploading the source photo.</p>
+      </div>
+    </div>
+    <div id="productOptions" class="ugc-options">
+      <div class="status-head"><strong>Products to advertise</strong><button type="button" id="addProduct" class="text-button">+ Add product</button></div>
+      <p class="fine">Click + Add product to switch automatically to UGC style. One listed product maps to one video. Add official product links and reference photos; Arena will research features and benefits.</p>
+      <div id="productList"></div>
+      <div id="productMappingNote" class="progress"></div>
+    </div>
+    <div class="grid">
+      <div><label for="interval">Status check interval</label><select id="interval"><option value="30">30 seconds</option><option value="45" selected>45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select></div>
+      <div></div>
+    </div>
+    <details>
+      <summary>Advanced production notes</summary>
+      <label for="extra">Style, aspect ratio, tone, continuity requirements</label>
+      <textarea id="extra" rows="3" placeholder="e.g. psychological thriller, 9:16, 30 seconds per clip…"></textarea>
+    </details>
+    <div class="actions">
+      <button id="start" class="primary">Build references & start</button>
+      <button id="stop" class="danger" disabled>Stop</button>
+    </div>
+    <p class="fine">Both story formats support multiple episodes. Standalone makes each episode an independent, self-contained story; Continuous Series shares a plot and canon. UGC can reuse one creator across all videos. Each episode is split into clips up to 30 seconds (120 seconds = 4 clips). Keep this panel open; sign in to both sites, set Arena to Chat → Search → Max, and enable Higgsfield MCP in ChatGPT.</p>
+  </section>
+
+  <section class="card status-card">
+    <div class="status-head"><strong>Workflow status</strong><span id="state" class="pill">Ready</span></div>
+    <div id="statusText" class="status-text">Open or sign in to Arena.ai and ChatGPT, then start.</div>
+    <div id="progress" class="progress"></div>
+  </section>
+
+  <section class="card prompts-card">
+    <div class="status-head"><strong>Reference plan & Arena clip prompts</strong><button id="copyAll" class="text-button" disabled>Copy</button></div>
+    <div id="prompts"><p class="empty">A concise reference plan and ready-to-use clip prompts will appear here as Arena.ai returns them.</p></div>
+  </section>
+
+  <footer>Prototype · Uses your signed-in Arena.ai and ChatGPT browser tabs; no Arena API key required.</footer>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
