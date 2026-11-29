@@ -1,8 +1,13 @@
 (() => {
+  // Bumped whenever the page-side automation changes. The side panel compares this with
+  // its own copy so a tab still running an older injected script is reported instead of
+  // silently hanging the workflow.
+  const BUILD = 9;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const isVisible = el => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   let pendingPromptText = '';
+  let abortRequested = false;
 
   function replyFollowingSubmittedPrompt() {
     if (!pendingPromptText) return '';
@@ -80,7 +85,10 @@
 
   function isBusy() {
     const buttons = [...document.querySelectorAll('button')].filter(isVisible);
-    if (buttons.some(b => /stop|cancel|interrupt|pause/i.test(`${b.getAttribute('aria-label') || ''} ${b.title || ''} ${b.innerText || ''}`))) return true;
+    // Only an actual stop/cancel control means "still generating". Word-boundary the
+    // label check so unrelated controls (e.g. "Pause animations" in settings) do not
+    // keep the workflow stuck in a running state after the response has finished.
+    if (buttons.some(b => /\b(stop|cancel|interrupt)\b/i.test(`${b.getAttribute('aria-label') || ''} ${b.title || ''} ${b.innerText || ''}`.trim()))) return true;
     const busyMarkers = [...document.querySelectorAll('[aria-busy="true"], [data-state="streaming"], [data-testid*="stop" i], button[aria-label*="stop" i], button[title*="stop" i]')];
     return busyMarkers.some(isVisible);
   }
@@ -146,31 +154,52 @@
     return { before };
   }
 
+  function replyComplete(text, before, requiredMarkers, isArena) {
+    if (!text || text === before) return false;
+    // Text must have finished arriving: treat the answer itself as the signal, not the
+    // page's Stop button. Arena has been observed keeping a stale Stop/spinner control
+    // mounted long after the response is done, which used to freeze the workflow.
+    if (requiredMarkers.length) return requiredMarkers.every(marker => text.includes(marker));
+    // ChatGPT's Stop control is a trustworthy signal, so require it to disappear.
+    if (!isArena) return !isBusy();
+    // Arena can leave a stale Stop/spinner mounted after the answer is finished, so the
+    // stillness of the reply text (enforced by the caller's stability window) is the
+    // completion signal. Requiring "not busy" here is what used to hang the workflow.
+    return true;
+  }
+
   async function waitForReply({ before = '', timeoutMs = 240000, completionMarkers = [] } = {}) {
     const started = Date.now();
+    abortRequested = false;
     const isArena = location.hostname.includes('arena.ai');
-    const stabilityMs = isArena ? 8000 : 4500;
     const requiredMarkers = Array.isArray(completionMarkers) ? completionMarkers.filter(marker => typeof marker === 'string' && marker.length) : [];
+    // Stability window: the reply must stop changing. Closing markers are authoritative
+    // on Arena, so they get the shortest window; streamed prose needs a little longer.
+    const stabilityMs = requiredMarkers.length ? 1200 : isArena ? 6000 : 4500;
     let last = '';
     let stableAt = 0;
+    let sawMarkerOnlyReply = false;
     while (Date.now() - started < timeoutMs) {
       await sleep(1200);
+      if (abortRequested) return { aborted: true, text: last };
       const current = getLatestAssistant();
-      if (current && current !== before) {
-        if (current === last) {
-          if (!stableAt) stableAt = Date.now();
-          const complete = requiredMarkers.every(marker => current.includes(marker));
-          // Arena's closing marker is the authoritative completion signal; its UI can leave
-          // a stale Stop/Busy control visible after generation has actually finished.
-          if (complete && (requiredMarkers.length && isArena || !isBusy()) && Date.now() - stableAt >= stabilityMs) return { text: current };
-        } else {
-          last = current;
-          stableAt = Date.now();
-        }
+      if (!current) continue;
+      if (current !== last) {
+        last = current;
+        stableAt = Date.now();
+        continue;
       }
+      if (!stableAt) stableAt = Date.now();
+      if (Date.now() - stableAt < stabilityMs) continue;
+      // The prompt was echoed into the page before the answer landed, so a reply that
+      // merely repeats it is not a finished response yet. Keep waiting briefly and let
+      // the timeout explain what was missing.
+      if (norm(current) === norm(pendingPromptText || '')) { sawMarkerOnlyReply = true; continue; }
+      if (replyComplete(current, before, requiredMarkers, isArena)) return { text: current, busy: isBusy() };
     }
-    const markerHint = requiredMarkers.length ? ` Required completion marker(s) not observed: ${requiredMarkers.join(', ')}.` : '';
-    throw new Error(`Timed out waiting for a complete, stable assistant response.${markerHint} Check the page; it may still be generating or the site response format may have changed.`);
+    const markerHint = requiredMarkers.length ? ` Still missing: ${requiredMarkers.join(', ')}.` : '';
+    const hint = sawMarkerOnlyReply ? ' The page only shows the submitted prompt; the assistant reply never appeared.' : '';
+    throw new Error(`Timed out waiting for a complete, stable assistant response.${markerHint}${hint} Check the page; it may still be generating or the site response format may have changed.`);
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -183,7 +212,7 @@
       return true;
     }
     if (message?.type === 'PAGE_INFO') {
-      sendResponse({ ok: true, title: document.title, url: location.href, composerFound: !!findComposer() });
+      sendResponse({ ok: true, build: BUILD, title: document.title, url: location.href, composerFound: !!findComposer() });
       return;
     }
     if (message?.type === 'SEND_PROMPT') {
@@ -191,8 +220,17 @@
       return true;
     }
     if (message?.type === 'WAIT_REPLY') {
-      waitForReply(message).then(result => sendResponse({ ok: true, text: result.text })).catch(e => sendResponse({ ok: false, error: e.message }));
+      waitForReply(message).then(result => sendResponse({ ok: true, ...result })).catch(e => sendResponse({ ok: false, error: e.message }));
       return true;
+    }
+    if (message?.type === 'PING') {
+      sendResponse({ ok: true, build: BUILD });
+      return;
+    }
+    if (message?.type === 'ABORT_WAIT') {
+      abortRequested = true;
+      sendResponse({ ok: true });
+      return;
     }
     if (message?.type === 'LATEST_REPLY') {
       sendResponse({ ok: true, text: getLatestAssistant(), busy: isBusy() });

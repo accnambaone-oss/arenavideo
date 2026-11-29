@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Arena Video Workflow",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "A browser-driven side panel for Arena.ai prompts and sequential ChatGPT + Higgsfield generation checks.",
   "permissions": ["sidePanel", "tabs", "storage", "scripting"],
   "host_permissions": [

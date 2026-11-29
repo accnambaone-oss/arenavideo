@@ -18,7 +18,7 @@ Standalone mode is one 30-second render per episode. Continuous-series episodes 
 1. Extract `arena-video-extension.zip`.
 2. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted `arena-video-extension` folder. For an update, replace the folder contents and click the extension's **Reload** button.
-4. Reload the Arena.ai and ChatGPT tabs so their content scripts are refreshed.
+4. Reload the Arena.ai and ChatGPT tabs so their content scripts are refreshed. The panel checks this automatically: if a tab is still running an older copy of the page script, it says so instead of waiting on it.
 5. Sign in to both sites. In Arena, select **Chat → Search → Max**. Confirm the Higgsfield MCP can create reusable image references and use those references in video generation.
 6. Open the extension side panel, choose story format/style, enter the brief/runtime, optionally add UGC products and photos, then click **Build references & start**. Keep the panel open.
 
@@ -36,5 +36,6 @@ Standalone mode is one 30-second render per episode. Continuous-series episodes 
 - The Arena response must include the requested marker blocks; otherwise the extension pauses rather than risk sending unsegmented text to Higgsfield.
 - The connected Higgsfield MCP must actually create reusable reference assets and accept them in later video jobs. The extension cannot directly inspect MCP internals; ChatGPT's status reply is its signal.
 - The extension waits for each ChatGPT turn to finish before it sends a status-check prompt. If the MCP call blocks the turn until rendering finishes, it waits for that turn to return.
-- The workflow is sequential and the side panel must remain open. Stop prevents future steps but cannot cancel a job already submitted to Higgsfield.
+- Arena's completion signal is its closing marker (`[[SERIES_PACKAGE_END]]`, `[[CLIP_PROMPT_N_END]]`) plus a reply that has stopped changing. Arena can leave a stale **Stop**/spinner control on screen after it has finished, so a visible Stop button on Arena is not treated as "still generating"; ChatGPT's Stop button is. If a reply never resolves, the panel reports a timeout instead of staying on Running.
+- The workflow is sequential and the side panel must remain open. Stop releases the current wait and the status-check countdown immediately, and prevents future steps, but it cannot cancel a job already submitted to Higgsfield.
 - The extension sends your topic, uploaded person/product references and prompts to the websites you use; nothing is sent to a separate server.

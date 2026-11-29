@@ -1,6 +1,11 @@
 const $ = id => document.getElementById(id);
+// Must match BUILD in content.js. A mismatch means the site tab still has an older
+// injected script and the workflow will hang waiting on it, so we say so up front.
+const CONTENT_BUILD = 9;
 let cancelled = false;
 let running = false;
+let activeTabId = null;
+let activeStep = '';
 let capturedItems = [];
 let personImageData = '';
 let personImageName = 'ugc-person-reference.jpg';
@@ -10,11 +15,41 @@ let chatReferenceContext = '';
 let chatTaskContext = '';
 let savedSeriesDuration = 120;
 
+let statusSince = Date.now();
+let ticker = null;
+let lastState = 'Ready';
+
+function humanDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
+function paintProgress(progress) {
+  const base = progress || activeStep || '';
+  $('progress').textContent = running ? (base ? `${base} · ${humanDuration(Date.now() - statusSince)}` : humanDuration(Date.now() - statusSince)) : base;
+}
+
+function startTicker() {
+  if (ticker) return;
+  ticker = setInterval(() => { if (running) paintProgress($('progress').dataset.base || ''); }, 1000);
+}
+
+function stopTicker() {
+  if (ticker) clearInterval(ticker);
+  ticker = null;
+}
+
 function setStatus(text, state = 'Ready', progress = '') {
+  lastState = state;
   $('statusText').textContent = text;
   $('state').textContent = state;
   $('state').className = 'pill' + (state === 'Running' ? ' active' : state === 'Complete' ? ' done' : state === 'Error' ? ' error' : '');
-  $('progress').textContent = progress;
+  statusSince = Date.now();
+  $('progress').dataset.base = progress || '';
+  paintProgress(progress);
+  if (state === 'Running' && running) startTicker(); else stopTicker();
 }
 
 function renderItems() {
@@ -51,10 +86,44 @@ async function sendTo(tabId, message) {
   catch (e) { throw new Error('Could not reach the page. Reload the site tab after installing/reloading the extension, then try again.'); }
 }
 
+// A wait that cannot be interrupted is what leaves the panel stuck on "Running" after the
+// site has already answered. Race the page wait against Stop, and keep a heartbeat on the
+// tab so a reloaded/navigated tab is detected instead of waited on forever.
+function abortError() {
+  const error = new Error('Workflow stopped.');
+  error.name = 'AbortError';
+  return error;
+}
+
+async function waitForReplyAbortable(tabId, request) {
+  let pollId = null;
+  const aborted = new Promise((_, reject) => {
+    pollId = setInterval(async () => {
+      if (cancelled) return reject(abortError());
+      try {
+        await chrome.tabs.sendMessage(tabId, { type: 'PING' });
+      } catch (e) {
+        reject(new Error('The page stopped responding (it was reloaded, closed, or the extension was updated). Reload it and start again.'));
+      }
+    }, 3000);
+  });
+  try {
+    return await Promise.race([sendTo(tabId, request), aborted]);
+  } finally {
+    clearInterval(pollId);
+  }
+}
+
 async function submitAndWait(tabId, text, timeoutMs = 300000, imageFiles = [], completionMarkers = []) {
+  if (cancelled) throw abortError();
+  activeTabId = tabId;
   const sent = await sendTo(tabId, { type: 'SEND_PROMPT', text, imageFiles });
   if (!sent?.ok) throw new Error(sent?.error || 'Could not submit the prompt.');
-  const result = await sendTo(tabId, { type: 'WAIT_REPLY', before: sent.before || '', timeoutMs, completionMarkers });
+  const result = await waitForReplyAbortable(tabId, { type: 'WAIT_REPLY', before: sent.before || '', timeoutMs, completionMarkers });
+  if (result?.aborted || cancelled) {
+    await sendTo(tabId, { type: 'ABORT_WAIT' }).catch(() => {});
+    throw abortError();
+  }
   if (!result?.ok) throw new Error(result?.error || 'Could not read the page response.');
   return result.text;
 }
@@ -64,6 +133,7 @@ function buildChatHandoff(taskPrompt) {
 }
 
 async function submitChatAndWait(tabId, text, timeoutMs = 300000, imageFiles = []) {
+  if (cancelled) throw abortError();
   const pageState = await sendTo(tabId, { type: 'CHAT_CONTEXT_STATE' });
   if (pageState?.contextFull) {
     setStatus('ChatGPT context is full. Opening a fresh chat and carrying over the Higgsfield references/job state…', 'Running', 'Context recovery');
@@ -183,6 +253,16 @@ function readTaskStatus(text, type) {
   return 'UNKNOWN';
 }
 
+// Waits between status checks must also notice Stop, or the panel keeps saying "Running"
+// for up to the whole interval after the user has already stopped the workflow.
+async function sleepUnlessStopped(ms) {
+  const started = Date.now();
+  while (!cancelled && Date.now() - started < ms) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, ms - (Date.now() - started))));
+  }
+  return !cancelled;
+}
+
 async function waitForTask(chatTab, initialReply, type, interval, episode = null, clip = null) {
   let reply = initialReply;
   let status = readTaskStatus(reply, type);
@@ -194,8 +274,7 @@ async function waitForTask(chatTab, initialReply, type, interval, episode = null
     if (checks > 120) throw new Error('Status checks exceeded two hours. Workflow paused; check the Higgsfield job manually.');
     const description = type === 'reference' ? 'reference pack' : `episode ${episode}, clip ${clip}`;
     setStatus(status === 'RUNNING' ? `Higgsfield ${description} is still processing.` : `ChatGPT did not clearly confirm ${description}; asking it to check.`, 'Running', status === 'RUNNING' ? `Next check in ${Math.round(interval / 1000)} seconds` : 'Checking status');
-    await new Promise(resolve => setTimeout(resolve, interval));
-    if (cancelled) break;
+    if (!(await sleepUnlessStopped(interval))) break;
     reply = await submitChatAndWait(chatTab, statusCheckInstruction(type, reply, episode, clip));
     status = readTaskStatus(reply, type);
     chatTaskContext = `Current ${taskLabel} status: ${status}. Latest MCP/ChatGPT response:\n${reply.slice(0, 2500)}`;
@@ -355,7 +434,7 @@ async function runWorkflow() {
   chatSeriesContext = '';
   chatReferenceContext = '';
   chatTaskContext = 'No Higgsfield task has been submitted yet.';
-  running = true; cancelled = false; capturedItems = []; renderItems();
+  running = true; cancelled = false; capturedItems = []; activeStep = ''; renderItems();
   $('start').disabled = true; $('stop').disabled = false;
   try {
     const arenaTab = await getTab('arena');
@@ -364,6 +443,8 @@ async function runWorkflow() {
       sendTo(arenaTab, { type: 'PAGE_INFO' }), sendTo(chatTab, { type: 'PAGE_INFO' })
     ]);
     if (!arenaInfo?.composerFound || !chatInfo?.composerFound) throw new Error('A composer was not found. Sign in, open a normal chat, and reload both tabs.');
+    const staleTabs = [['Arena.ai', arenaInfo], ['ChatGPT', chatInfo]].filter(([, info]) => info.build !== CONTENT_BUILD).map(([name]) => name);
+    if (staleTabs.length) throw new Error(`${staleTabs.join(' and ')} tab still runs an older version of this extension, which is why the workflow could hang after the site finished. Reload that tab (or reload the extension), then start again.`);
 
     setStatus('Arena.ai is preparing a concise reference plan…', 'Running', 'Pre-production');
     const rawPackage = await submitAndWait(arenaTab, seriesPackageRequest(topic, episodeCount, duration, notes, mode, videoStyle, products, languageSpec), 300000, [], ['[[SERIES_PACKAGE_END]]']);
@@ -420,9 +501,16 @@ async function runWorkflow() {
     if (cancelled) setStatus('Workflow stopped. Already-submitted Higgsfield tasks may continue; the next clip was not started.', 'Ready');
     else setStatus(mode === 'standalone' ? `All ${episodeCount} independent standalone episode(s) rendered at ${duration}+ seconds each. Episode stories are self-contained; no video review was requested.` : `All ${episodeCount} connected episode(s) rendered at ${duration}+ seconds each. References and story canon were reused; no video review was requested.`, 'Complete');
   } catch (error) {
-    setStatus(error.message || String(error), 'Error');
+    if (error?.name === 'AbortError' || cancelled) setStatus('Workflow stopped. Nothing further was submitted; tasks already sent to Higgsfield may continue on their own.', 'Ready');
+    else setStatus(error.message || String(error), 'Error');
   } finally {
-    running = false; $('start').disabled = false; $('stop').disabled = true;
+    running = false;
+    activeStep = '';
+    stopTicker();
+    // Never leave the pill spinning: whatever happened, the panel is idle again.
+    if (lastState === 'Running') setStatus($('statusText').textContent, 'Ready', '');
+    else paintProgress('');
+    $('start').disabled = false; $('stop').disabled = true;
   }
 }
 
@@ -469,7 +557,13 @@ $('existingCreatorAsset').addEventListener('input', persistCreatorReference);
 $('rememberCreator').addEventListener('change', persistCreatorReference);
 
 $('start').addEventListener('click', runWorkflow);
-$('stop').addEventListener('click', () => { cancelled = true; setStatus('Stop requested. Waiting for the current page action to return…', 'Running'); });
+$('stop').addEventListener('click', async () => {
+  if (!running) return;
+  cancelled = true;
+  $('stop').disabled = true;
+  setStatus('Stopping… releasing the current wait. No further prompts will be sent.', 'Running', 'Stopping');
+  if (activeTabId) await sendTo(activeTabId, { type: 'ABORT_WAIT' }).catch(() => {});
+});
 $('openArena').addEventListener('click', async () => {
   const r = await chrome.runtime.sendMessage({ type: 'OPEN_OR_FOCUS', site: 'arena' });
   if (!r?.ok) setStatus(r?.error || 'Could not open Arena.ai.', 'Error');

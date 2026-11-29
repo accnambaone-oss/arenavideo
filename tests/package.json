@@ -1,0 +1,11 @@
+{
+  "name": "arena-video-extension-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node content-wait.mjs && node sidepanel-flow.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
